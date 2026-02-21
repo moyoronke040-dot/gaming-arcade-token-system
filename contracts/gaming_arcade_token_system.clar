@@ -1,0 +1,130 @@
+;; title: gaming_arcade_token_system
+;; version: 1.0.0
+;; summary: Smart contract for Gaming Arcade Token System
+
+(define-constant ERR-INSUFFICIENT-BALANCE u1)
+(define-constant ERR-UNAUTHORIZED u2)
+(define-constant ERR-INVALID-AMOUNT u3)
+(define-constant ERR-PLAYER-NOT-FOUND u4)
+(define-constant ERR-MACHINE-NOT-FOUND u5)
+
+(define-map player-balances { player: principal } { tokens: uint, last-claim: uint })
+(define-map arcade-machines { machine-id: uint } { name: (string-ascii 50), tokens-per-play: uint, active: bool })
+(define-map player-scores { player: principal, machine-id: uint } { score: uint, plays: uint })
+
+(define-data-var total-tokens-issued uint u0)
+(define-data-var machine-counter uint u0)
+(define-data-var contract-owner principal tx-sender)
+
+(define-public (register-player)
+  (let ((player tx-sender))
+    (if (is-some (map-get? player-balances { player: player }))
+      (err ERR-UNAUTHORIZED)
+      (begin
+        (map-set player-balances { player: player } { tokens: u100, last-claim: burn-block-height })
+        (var-set total-tokens-issued (+ (var-get total-tokens-issued) u100))
+        (ok u100)
+      )
+    )
+  )
+)
+
+(define-public (add-arcade-machine (name (string-ascii 50)) (tokens-per-play uint))
+  (if (not (is-eq tx-sender (var-get contract-owner)))
+    (err ERR-UNAUTHORIZED)
+    (let ((new-id (var-get machine-counter)))
+      (map-set arcade-machines { machine-id: new-id } { name: name, tokens-per-play: tokens-per-play, active: true })
+      (var-set machine-counter (+ new-id u1))
+      (ok new-id)
+    )
+  )
+)
+
+(define-public (play-game (machine-id uint) (score uint))
+  (let ((player tx-sender))
+    (match (map-get? player-balances { player: player })
+      player-data
+        (let ((current-balance (get tokens player-data)))
+          (match (map-get? arcade-machines { machine-id: machine-id })
+            machine-data
+              (if (>= current-balance (get tokens-per-play machine-data))
+                (begin
+                  (map-set player-balances { player: player } { tokens: (- current-balance (get tokens-per-play machine-data)), last-claim: burn-block-height })
+                  (map-set player-scores { player: player, machine-id: machine-id } { score: score, plays: (+ (default-to u0 (get plays (map-get? player-scores { player: player, machine-id: machine-id }))) u1) })
+                  (ok true)
+                )
+                (err ERR-INSUFFICIENT-BALANCE)
+              )
+            (err ERR-MACHINE-NOT-FOUND)
+          )
+        )
+      (err ERR-PLAYER-NOT-FOUND)
+    )
+  )
+)
+
+(define-public (claim-daily-tokens)
+  (let ((player tx-sender))
+    (match (map-get? player-balances { player: player })
+      player-data
+        (let ((last-claimed (get last-claim player-data)) (current-balance (get tokens player-data)))
+          (if (>= (- burn-block-height last-claimed) u720)
+            (begin
+              (map-set player-balances { player: player } { tokens: (+ current-balance u50), last-claim: burn-block-height })
+              (var-set total-tokens-issued (+ (var-get total-tokens-issued) u50))
+              (ok u50)
+            )
+            (err ERR-INVALID-AMOUNT)
+          )
+        )
+      (err ERR-PLAYER-NOT-FOUND)
+    )
+  )
+)
+
+(define-public (transfer-tokens (recipient principal) (amount uint))
+  (let ((sender tx-sender))
+    (match (map-get? player-balances { player: sender })
+      sender-data
+        (if (>= (get tokens sender-data) amount)
+          (begin
+            (map-set player-balances { player: sender } { tokens: (- (get tokens sender-data) amount), last-claim: (get last-claim sender-data) })
+            (match (map-get? player-balances { player: recipient })
+              recipient-data
+                (begin
+                  (map-set player-balances { player: recipient } { tokens: (+ (get tokens recipient-data) amount), last-claim: (get last-claim recipient-data) })
+                  (ok true)
+                )
+              (begin
+                (map-set player-balances { player: recipient } { tokens: amount, last-claim: burn-block-height })
+                (ok true)
+              )
+            )
+          )
+          (err ERR-INSUFFICIENT-BALANCE)
+        )
+      (err ERR-PLAYER-NOT-FOUND)
+    )
+  )
+)
+
+(define-read-only (get-player-balance (player principal))
+  (match (map-get? player-balances { player: player })
+    player-data (ok (get tokens player-data))
+    (err ERR-PLAYER-NOT-FOUND)
+  )
+)
+
+(define-read-only (get-player-score (player principal) (machine-id uint))
+  (match (map-get? player-scores { player: player, machine-id: machine-id })
+    score-data (ok (get score score-data))
+    (err ERR-MACHINE-NOT-FOUND)
+  )
+)
+
+(define-read-only (get-machine-info (machine-id uint))
+  (match (map-get? arcade-machines { machine-id: machine-id })
+    machine-data (ok machine-data)
+    (err ERR-MACHINE-NOT-FOUND)
+  )
+)
